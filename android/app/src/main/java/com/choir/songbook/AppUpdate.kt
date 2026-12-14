@@ -27,13 +27,13 @@ import java.net.URL
 
 /**
  * 冷启动自动检查一次，设置页可手动再查。
- * 仓库必须公开，手机才能读到 update.json。安装包放在 GitHub 发行版。
+ * 仓库必须公开。更新清单和安装包都放在 Gitee，国内不用代理也能下载。
  * 歌页仍在本地；只有这一处会联网。
  */
 object AppUpdate {
 
     const val MANIFEST_URL =
-        "https://raw.githubusercontent.com/maria-nicholas/choir-songbook/master/update.json"
+        "https://gitee.com/nicholas_dong/choir-songbook/raw/master/update.json"
 
     private const val PREF = "app_update"
     private const val KEY_ID = "download_id"
@@ -383,7 +383,7 @@ object AppUpdate {
     }
 
     private fun isConfigured(): Boolean =
-        MANIFEST_URL.startsWith("https://raw.githubusercontent.com/")
+        MANIFEST_URL.startsWith("https://gitee.com/")
 
     private fun isHttps(raw: String): Boolean {
         val uri = Uri.parse(raw)

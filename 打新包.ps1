@@ -117,18 +117,62 @@ $outDir = Join-Path $root "安装包"
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 $out = Join-Path $outDir "同声Cantico-$newName.apk"
 Copy-Item -LiteralPath $built -Destination $out -Force
-$releaseName = "cantico-$newName.apk"
-$releaseFile = Join-Path $outDir $releaseName
-Copy-Item -LiteralPath $built -Destination $releaseFile -Force
-$apkUrl = "https://github.com/maria-nicholas/choir-songbook/releases/download/v$newName/$releaseName"
 Write-Host "安装包：$out"
-Write-Host "上传这个文件到 GitHub 发行版：$releaseFile"
 Write-Host "这是 debug 签名。要覆盖手机上已安装的包，签名必须和原来那次相同，否则需要先卸载。"
 
+# Gitee 单个附件最多 100MB，国内下载不需要代理。每段 90MB，上传后由 App 拼回。
+$limit = 90MB
+$splitDir = Join-Path $outDir "分段-$newName"
+if (Test-Path -LiteralPath $splitDir) { Remove-Item -LiteralPath $splitDir -Recurse -Force }
+New-Item -ItemType Directory -Force -Path $splitDir | Out-Null
+$buffer = New-Object byte[] (1MB)
+$inputStream = [System.IO.File]::OpenRead($out)
+$names = New-Object System.Collections.Generic.List[string]
+try {
+    $index = 1
+    while ($inputStream.Position -lt $inputStream.Length) {
+        $partName = "cantico-$newName.part$index"
+        $partPath = Join-Path $splitDir $partName
+        $outputStream = [System.IO.File]::Create($partPath)
+        try {
+            $written = 0L
+            while ($written -lt $limit) {
+                $toRead = [Math]::Min($buffer.Length, $limit - $written)
+                $n = $inputStream.Read($buffer, 0, [int]$toRead)
+                if ($n -le 0) { break }
+                $outputStream.Write($buffer, 0, $n)
+                $written += $n
+            }
+        } finally {
+            $outputStream.Close()
+        }
+        if ((Get-Item -LiteralPath $partPath).Length -eq 0) {
+            Remove-Item -LiteralPath $partPath -Force
+            break
+        }
+        $names.Add($partName)
+        $index++
+    }
+} finally {
+    $inputStream.Close()
+}
+
+$urls = @(
+    foreach ($name in $names) {
+        "https://gitee.com/nicholas_dong/choir-songbook/releases/download/v$newName/$name"
+    }
+)
 $update = Get-Content -LiteralPath $updateFile -Raw -Encoding UTF8 | ConvertFrom-Json
-$update.apkUrl = $apkUrl
-$update | Add-Member -NotePropertyName apkParts -NotePropertyValue @() -Force
+$update.apkUrl = ""
+$update | Add-Member -NotePropertyName apkParts -NotePropertyValue $urls -Force
 $updateJson = ($update | ConvertTo-Json -Depth 5) + "`r`n"
 [System.IO.File]::WriteAllText($updateFile, $updateJson, $utf8)
-Write-Host "发行版标签填 v$newName，附件文件名用 $releaseName。"
-Write-Host "上传完成后再推送 update.json。先推送的话，手机会去下载还不存在的文件。"
+$note = @"
+把本目录里的 $($names.Count) 个文件全部上传到 Gitee 发行版。
+标签填：v$newName
+上传完成后再推送 update.json。先推送的话，手机会去下载还不存在的文件。
+
+"@
+[System.IO.File]::WriteAllText((Join-Path $splitDir "先读我.txt"), $note, $utf8)
+Write-Host "分段目录：$splitDir"
+Write-Host "共 $($names.Count) 段。上传到 Gitee 发行版 v$newName 后再推送 update.json。"
