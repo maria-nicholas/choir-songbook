@@ -27,18 +27,20 @@ import java.net.URL
 
 /**
  * 冷启动自动检查一次，设置页可手动再查。
- * 仓库必须公开，手机才能读到 update.json。
+ * 仓库必须公开，手机才能读到 update.json。安装包放在 GitHub 发行版。
  * 歌页仍在本地；只有这一处会联网。
  */
 object AppUpdate {
 
     const val MANIFEST_URL =
-        "https://gitee.com/nicholas_dong/choir-songbook/raw/master/update.json"
+        "https://raw.githubusercontent.com/maria-nicholas/choir-songbook/master/update.json"
 
     private const val PREF = "app_update"
     private const val KEY_ID = "download_id"
-    private const val KEY_PENDING_URL = "pending_url"
-    private const val KEY_PENDING_NAME = "pending_name"
+    private const val KEY_PARTS = "parts"
+    private const val KEY_PART_INDEX = "part_index"
+    private const val KEY_VERSION = "version_name"
+    private const val KEY_WAIT_INSTALL = "wait_install"
     private const val APK_FILE = "cantico-update.apk"
 
     private var launchChecked = false
@@ -122,15 +124,13 @@ object AppUpdate {
         }
     }
 
-    /** 从「允许安装未知应用」返回后继续下载，并接上已经下完的包。 */
+    /** 从「允许安装未知应用」返回后继续下载，并接上已经下完的分段。 */
     fun onHostResume(activity: FragmentActivity) {
         pollDownload(activity)
         val prefs = prefs(activity)
-        val url = prefs.getString(KEY_PENDING_URL, null) ?: return
-        if (!canInstall(activity)) return
-        val versionName = prefs.getString(KEY_PENDING_NAME, "").orEmpty()
-        prefs.edit().remove(KEY_PENDING_URL).remove(KEY_PENDING_NAME).apply()
-        startDownload(activity, url, versionName)
+        if (!prefs.getBoolean(KEY_WAIT_INSTALL, false) || !canInstall(activity)) return
+        prefs.edit().putBoolean(KEY_WAIT_INSTALL, false).apply()
+        startDownload(activity, prefs.getInt(KEY_PART_INDEX, 0), fresh = true)
     }
 
     private fun showOffer(activity: FragmentActivity, remote: Release) {
@@ -139,7 +139,7 @@ object AppUpdate {
         val builder = AlertDialog.Builder(activity)
             .setTitle(activity.getString(R.string.update_found_title, remote.versionName))
             .setOnDismissListener { offering = false }
-        if (remote.apkUrl.isBlank()) {
+        if (remote.parts.isEmpty()) {
             builder.setMessage(activity.getString(R.string.update_no_apk, remote.versionName))
             builder.setPositiveButton(android.R.string.ok, null)
         } else {
@@ -157,26 +157,25 @@ object AppUpdate {
     }
 
     private fun beginDownload(activity: FragmentActivity, remote: Release) {
-        if (!isHttps(remote.apkUrl)) {
+        if (remote.parts.isEmpty() || remote.parts.any { !isHttps(it) }) {
             toast(activity, activity.getString(R.string.update_failed))
             return
         }
+        saveJob(activity, remote.parts, remote.versionName, 0)
         if (!canInstall(activity)) {
-            prefs(activity).edit()
-                .putString(KEY_PENDING_URL, remote.apkUrl)
-                .putString(KEY_PENDING_NAME, remote.versionName)
-                .apply()
+            prefs(activity).edit().putBoolean(KEY_WAIT_INSTALL, true).apply()
             toast(activity, activity.getString(R.string.update_need_permission))
             activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
                 data = Uri.parse("package:${activity.packageName}")
             })
             return
         }
-        startDownload(activity, remote.apkUrl, remote.versionName)
+        startDownload(activity, 0, fresh = true)
     }
 
-    private fun startDownload(activity: FragmentActivity, url: String, versionName: String) {
-        if (!isHttps(url)) return
+    private fun startDownload(activity: FragmentActivity, index: Int, fresh: Boolean) {
+        val parts = loadParts(activity)
+        if (index !in parts.indices || !isHttps(parts[index])) return
         if (downloadBusy(activity)) {
             toast(activity, activity.getString(R.string.update_already_downloading))
             return
@@ -187,19 +186,28 @@ object AppUpdate {
             return
         }
         dir.mkdirs()
-        File(dir, APK_FILE).delete()
+        if (fresh) {
+            File(dir, APK_FILE).delete()
+            dir.listFiles()?.forEach { file ->
+                if (file.name.startsWith("cantico-update.part")) file.delete()
+            }
+        }
+        val fileName = if (parts.size == 1) APK_FILE else partName(index)
+        File(dir, fileName).delete()
+        val versionName = prefs(activity).getString(KEY_VERSION, "").orEmpty()
+        val description = if (parts.size == 1) versionName else "${index + 1}/${parts.size} $versionName"
         try {
-            val request = DownloadManager.Request(Uri.parse(url))
+            val request = DownloadManager.Request(Uri.parse(parts[index]))
                 .setTitle(activity.getString(R.string.update_notification_title))
-                .setDescription(versionName)
+                .setDescription(description)
                 .setMimeType("application/vnd.android.package-archive")
-                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setDestinationInExternalFilesDir(activity, Environment.DIRECTORY_DOWNLOADS, APK_FILE)
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
+                .setDestinationInExternalFilesDir(activity, Environment.DIRECTORY_DOWNLOADS, fileName)
                 .setAllowedOverMetered(true)
                 .setAllowedOverRoaming(false)
             val id = activity.getSystemService(DownloadManager::class.java).enqueue(request)
-            prefs(activity).edit().putLong(KEY_ID, id).apply()
-            toast(activity, activity.getString(R.string.update_downloading))
+            prefs(activity).edit().putLong(KEY_ID, id).putInt(KEY_PART_INDEX, index).apply()
+            if (index == 0) toast(activity, activity.getString(R.string.update_downloading))
         } catch (_: Exception) {
             toast(activity, activity.getString(R.string.update_download_failed))
         }
@@ -227,8 +235,54 @@ object AppUpdate {
             }
         }
         when (status) {
-            DownloadManager.STATUS_SUCCESSFUL -> install(activity)
+            DownloadManager.STATUS_SUCCESSFUL -> onPartFinished(activity)
             DownloadManager.STATUS_FAILED -> toast(activity, activity.getString(R.string.update_download_failed))
+        }
+    }
+
+    private fun onPartFinished(activity: FragmentActivity) {
+        val parts = loadParts(activity)
+        val index = prefs(activity).getInt(KEY_PART_INDEX, 0)
+        val next = index + 1
+        if (parts.size > 1 && next < parts.size) {
+            prefs(activity).edit().putInt(KEY_PART_INDEX, next).apply()
+            startDownload(activity, next, fresh = false)
+            return
+        }
+        if (parts.size <= 1) {
+            install(activity)
+            return
+        }
+        Thread {
+            val ok = mergeParts(activity, parts.size)
+            activity.runOnUiThread {
+                if (!isAlive(activity)) return@runOnUiThread
+                if (ok) install(activity) else toast(activity, activity.getString(R.string.update_download_failed))
+            }
+        }.start()
+    }
+
+    private fun mergeParts(activity: FragmentActivity, count: Int): Boolean {
+        val dir = activity.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: return false
+        val out = File(dir, APK_FILE)
+        return try {
+            java.io.FileOutputStream(out).use { output ->
+                val buf = ByteArray(1024 * 1024)
+                for (i in 0 until count) {
+                    val part = File(dir, partName(i))
+                    if (!part.exists()) return false
+                    part.inputStream().use { input ->
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            output.write(buf, 0, n)
+                        }
+                    }
+                }
+            }
+            out.length() > 0L
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -303,13 +357,24 @@ object AppUpdate {
             val json = JSONObject(text)
             val code = json.optInt("versionCode", -1)
             if (code < 0) return null
-            val apkUrl = json.optString("apkUrl", "").trim()
-            if (apkUrl.isNotEmpty() && !isHttps(apkUrl)) return null
+            val parts = ArrayList<String>()
+            val array = json.optJSONArray("apkParts")
+            if (array != null) {
+                for (i in 0 until array.length()) {
+                    val part = array.optString(i).trim()
+                    if (part.isNotEmpty()) parts.add(part)
+                }
+            }
+            if (parts.isEmpty()) {
+                val apkUrl = json.optString("apkUrl", "").trim()
+                if (apkUrl.isNotEmpty()) parts.add(apkUrl)
+            }
+            if (parts.any { !isHttps(it) }) return null
             return Release(
                 versionCode = code,
                 versionName = json.optString("versionName", code.toString()),
                 notes = json.optString("notes", ""),
-                apkUrl = apkUrl,
+                parts = parts,
                 force = json.optBoolean("force", false)
             )
         } finally {
@@ -318,7 +383,7 @@ object AppUpdate {
     }
 
     private fun isConfigured(): Boolean =
-        MANIFEST_URL.startsWith("https://gitee.com/") && !MANIFEST_URL.contains("YOUR_NAME")
+        MANIFEST_URL.startsWith("https://raw.githubusercontent.com/")
 
     private fun isHttps(raw: String): Boolean {
         val uri = Uri.parse(raw)
@@ -339,6 +404,20 @@ object AppUpdate {
 
     private fun isAlive(activity: FragmentActivity) = !activity.isFinishing && !activity.isDestroyed
 
+    private fun partName(index: Int) = "cantico-update.part${index + 1}"
+
+    private fun saveJob(activity: FragmentActivity, parts: List<String>, versionName: String, index: Int) {
+        prefs(activity).edit()
+            .putString(KEY_PARTS, parts.joinToString("\n"))
+            .putString(KEY_VERSION, versionName)
+            .putInt(KEY_PART_INDEX, index)
+            .putBoolean(KEY_WAIT_INSTALL, false)
+            .apply()
+    }
+
+    private fun loadParts(activity: FragmentActivity): List<String> =
+        prefs(activity).getString(KEY_PARTS, "").orEmpty().lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+
     private fun prefs(activity: FragmentActivity) =
         activity.getSharedPreferences(PREF, Context.MODE_PRIVATE)
 
@@ -351,7 +430,7 @@ object AppUpdate {
         val versionCode: Int,
         val versionName: String,
         val notes: String,
-        val apkUrl: String,
+        val parts: List<String>,
         val force: Boolean
     )
 }

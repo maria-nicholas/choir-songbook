@@ -5,4 +5,5 @@ android/build/
 android/app/build/
 android/app/src/main/assets/scores/
 *.apk
+安装包/
 .DS_Store

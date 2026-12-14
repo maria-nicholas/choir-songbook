@@ -4,7 +4,7 @@
 - 版本改为 versionCode 12 / versionName 1.10。
 - 打开应用（冷启动）自动向 Gitee 上的 `update.json` 查一次；设置页新增「检查更新」。
 - 远程 versionCode 更高时弹出说明，可下载 apk 并调起安装。歌页仍在本地。
-- 更新地址：`https://gitee.com/nicholas_dong/choir-songbook/raw/master/update.json`，仓库须公开。
+- 更新地址已改到 GitHub：`https://raw.githubusercontent.com/maria-nicholas/choir-songbook/master/update.json`，仓库须公开。安装包上传到 GitHub 发行版，地址写入 `apkUrl`。
 - `update.json` 当前 versionCode 也是 12，和这个包相同，装上后会显示已是最新。下一版要把两边的 versionCode 一起加 1，并填 apkUrl。
 - 本机没有 Android SDK，没有重新编译。已安装的歌本05（1.9）没有这个按钮，要先手动装一次 1.10。
 - 详细步骤见 `D:\me\个人玩耍\ChoirSongbook\记录\2026-12-14-应用内更新.md`。
